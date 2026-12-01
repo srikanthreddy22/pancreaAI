@@ -34,7 +34,7 @@ from database.db import (
     insert_scan, get_all_scans, get_scan_by_id, get_dashboard_stats
 )
 from clinical_service import enrich_result, enrich_result_core
-from rag.retriever import initialize_retrieval
+from rag.retriever import ensure_rag_index_ready, initialize_retrieval
 from recommendation.hospital_finder import (
     find_hospitals, geocode_city, get_hospital_search_status, reverse_geocode
 )
@@ -52,8 +52,23 @@ _ANALYSIS_JOB_LIMIT = 20
 _ANALYSIS_CAPACITY = threading.BoundedSemaphore(4)
 
 _SERVICE_INIT_LOCK = threading.Lock()
+_STARTUP_THREAD_LOCK = threading.Lock()
+_STARTUP_THREAD = None
 _SERVICES_INITIALIZED = False
-_SERVICE_STATE = {"models": {}, "rag": {"documents": 0, "faiss": False}}
+_SERVICE_STATE = {
+    "initializing": False,
+    "models": {"cnn": False, "swin": False, "nnunet": False},
+    "rag": {"documents": 0, "faiss": False},
+}
+_PLACEHOLDER_SECRETS = {
+    "",
+    "change-this-to-a-random-secret",
+    "change-me",
+    "replace-me",
+    "your-secret-key",
+    "secret",
+    "dev",
+}
 
 
 def _resolve_dir(env_key: str, default_rel: str) -> Path:
@@ -81,11 +96,20 @@ FLASK_DEBUG = os.getenv("FLASK_DEBUG", "0").lower() in ("1", "true", "yes")
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "5000"))
 
-cors_raw = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5001,http://127.0.0.1:5001")
+cors_raw = (
+    os.getenv("CORS_ORIGINS")
+    or os.getenv("CORS_ALLOWED_ORIGINS")
+    or "http://localhost:5001,http://127.0.0.1:5001"
+)
 if cors_raw.strip() == "*":
+    if not FLASK_DEBUG and "unittest" not in sys.modules and "pytest" not in sys.modules:
+        logger.warning("CORS wildcard '*' configured while FLASK_DEBUG is off; restrict CORS_ORIGINS in production.")
     CORS_ALLOWED_ORIGINS = "*"
 else:
-    CORS_ALLOWED_ORIGINS = [origin.strip() for origin in cors_raw.split(",") if origin.strip()]
+    CORS_ALLOWED_ORIGINS = [origin.strip() for origin in cors_raw.split(",") if origin.strip()] or [
+        "http://localhost:5001",
+        "http://127.0.0.1:5001",
+    ]
 
 
 def _load_secret_key() -> str:
@@ -95,11 +119,13 @@ def _load_secret_key() -> str:
         or "unittest" in sys.modules
         or "pytest" in sys.modules
     )
-    if secret and secret != "change-this-to-a-random-secret":
+    if secret and secret.lower() not in _PLACEHOLDER_SECRETS:
         return secret
     if FLASK_DEBUG or is_test:
         return secret or os.urandom(32).hex()
-    raise RuntimeError("SECRET_KEY environment variable must be set to a strong value in production.")
+    raise RuntimeError(
+        "SECRET_KEY environment variable must be set to a strong non-placeholder value in production (FLASK_DEBUG=0)."
+    )
 
 
 app = Flask(__name__)
@@ -115,16 +141,28 @@ CORS(
 )
 
 
-def initialize_backend_services() -> dict:
-    """Load ML models and RAG index once per backend process."""
+def _run_startup_initialization() -> dict:
+    """Execute one-time ML model loading and RAG readiness checks safely."""
     global _SERVICES_INITIALIZED, _SERVICE_STATE
     with _SERVICE_INIT_LOCK:
         if _SERVICES_INITIALIZED:
             return dict(_SERVICE_STATE)
         started = time.perf_counter()
-        model_state = initialize_models()
+        _SERVICE_STATE["initializing"] = True
+
+        try:
+            model_state = initialize_models()
+        except Exception as exc:
+            logger.error("Model startup initialization failed; degraded mode active: %s", exc)
+            model_state = {"cnn": False, "swin": False, "nnunet": False}
+
         rag_started = time.perf_counter()
-        rag_state = initialize_retrieval()
+        try:
+            rag_state = ensure_rag_index_ready()
+        except Exception as exc:
+            logger.warning("RAG startup initialization failed; continuing without index: %s", exc)
+            rag_state = {"documents": 0, "faiss": False, "method": "keyword"}
+
         logger.info(
             "PERF stage=RAG Initialization duration_s=%.4f documents=%s faiss=%s",
             time.perf_counter() - rag_started,
@@ -136,9 +174,35 @@ def initialize_backend_services() -> dict:
             time.perf_counter() - started,
             model_state,
         )
-        _SERVICE_STATE = {"models": model_state, "rag": rag_state}
+        _SERVICE_STATE = {
+            "initializing": False,
+            "models": model_state,
+            "rag": rag_state,
+        }
         _SERVICES_INITIALIZED = True
         return dict(_SERVICE_STATE)
+
+
+def initialize_backend_services(background: bool = False) -> dict:
+    """Load ML models and RAG index once per backend process (optionally in background)."""
+    global _STARTUP_THREAD
+    if _SERVICES_INITIALIZED:
+        return dict(_SERVICE_STATE)
+    if not background:
+        return _run_startup_initialization()
+
+    with _STARTUP_THREAD_LOCK:
+        if _SERVICES_INITIALIZED:
+            return dict(_SERVICE_STATE)
+        if _STARTUP_THREAD is None or not _STARTUP_THREAD.is_alive():
+            _SERVICE_STATE["initializing"] = True
+            _STARTUP_THREAD = threading.Thread(
+                target=_run_startup_initialization,
+                name="startup-initializer",
+                daemon=True,
+            )
+            _STARTUP_THREAD.start()
+    return dict(_SERVICE_STATE)
 
 
 def allowed(filename: str) -> bool:
@@ -389,12 +453,16 @@ def _run_analysis_job(job_id: str, file_bytes: bytes, filename: str, image_path:
 @app.route("/", methods=["GET"])
 @app.route("/health", methods=["GET"])
 def health():
+    state = dict(_SERVICE_STATE)
+    models = dict(state.get("models") or {})
     return jsonify({
         "status": "ok",
         "service": "pancreatic-tumor-detection-backend",
         "initialized": _SERVICES_INITIALIZED,
-        "models": _SERVICE_STATE.get("models", {}),
-        "rag": _SERVICE_STATE.get("rag", {}),
+        "initializing": bool(state.get("initializing", False)),
+        "models_ready": bool(models) and all(models.values()),
+        "models": models,
+        "rag": dict(state.get("rag") or {}),
     }), 200
 
 
@@ -740,14 +808,15 @@ def server_error(e):
     return jsonify({"status": "error", "error": "Internal server error"}), 500
 
 
-# ── Startup initialization (once per process, skipped automatically under tests) ──
+# ── Startup initialization (non-blocking daemon warmup; skipped under tests) ──
 _RUNNING_TESTS = "unittest" in sys.modules or "pytest" in sys.modules
 _PRELOAD_ON_STARTUP = os.getenv("PRELOAD_MODELS_ON_STARTUP", "true").lower() in ("1", "true", "yes")
 if _PRELOAD_ON_STARTUP and not _RUNNING_TESTS:
-    initialize_backend_services()
+    initialize_backend_services(background=True)
 
 
 if __name__ == "__main__":
-    logger.info("Starting PancreaAI Backend API on http://127.0.0.1:%s", PORT)
-    initialize_backend_services()
+    logger.info("Starting PancreaAI Backend API on http://%s:%s", HOST, PORT)
+    if _PRELOAD_ON_STARTUP:
+        initialize_backend_services(background=True)
     app.run(host=HOST, port=PORT, debug=FLASK_DEBUG)

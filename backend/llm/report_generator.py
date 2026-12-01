@@ -3,5 +3,5 @@
 from .clinical_assistant import generate_guidance
 
 
-def generate_report_guidance(case: dict, context: list[str]) -> dict:
+def generate_report_guidance(case: dict, context: list[dict | str]) -> dict:
     return generate_guidance(case, context)

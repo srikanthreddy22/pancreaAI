@@ -1,0 +1,62 @@
+[
+  {
+    "name": "NHS — Symptoms of Pancreatic Cancer",
+    "url": "https://www.nhs.uk/conditions/pancreatic-cancer/symptoms/",
+    "category": "symptoms",
+    "verified": true
+  },
+  {
+    "name": "Pancreatic Cancer UK — Signs and Symptoms of Pancreatic Cancer",
+    "url": "https://www.pancreaticcancer.org.uk/information-and-support/signs-and-symptoms-of-pancreatic-cancer/",
+    "category": "symptoms",
+    "verified": true
+  },
+  {
+    "name": "NCI — Pancreatic Cancer Causes & Risk Factors",
+    "url": "https://www.cancer.gov/types/pancreatic/causes-risk-factors",
+    "category": "risk_factors",
+    "verified": true
+  },
+  {
+    "name": "NIH/NIDDK — Symptoms & Causes of Pancreatitis",
+    "url": "https://www.niddk.nih.gov/health-information/digestive-diseases/pancreatitis/symptoms-causes",
+    "category": "risk_factors",
+    "verified": true
+  },
+  {
+    "name": "WHO — Cancer Fact Sheet (Prevention & Risk Factors)",
+    "url": "https://www.who.int/news-room/fact-sheets/detail/cancer",
+    "category": "lifestyle",
+    "verified": true
+  },
+  {
+    "name": "American Cancer Society — Can Pancreatic Cancer Be Prevented?",
+    "url": "https://www.cancer.org/cancer/types/pancreatic-cancer/causes-risks-prevention/prevention.html",
+    "category": "lifestyle",
+    "verified": true
+  },
+  {
+    "name": "American Cancer Society — Can Pancreatic Cancer Be Found Early?",
+    "url": "https://www.cancer.org/cancer/types/pancreatic-cancer/detection-diagnosis-staging/detection.html",
+    "category": "screening",
+    "verified": true
+  },
+  {
+    "name": "NIH MedlinePlus — Pancreatic Cancer",
+    "url": "https://medlineplus.gov/pancreaticcancer.html",
+    "category": "screening",
+    "verified": true
+  },
+  {
+    "name": "NCI — Pancreatic Cancer Treatment & Diagnostic Workup (PDQ)",
+    "url": "https://www.cancer.gov/types/pancreatic/treatment",
+    "category": "follow_up",
+    "verified": true
+  },
+  {
+    "name": "American Cancer Society — Follow-up Care After Pancreatic Cancer",
+    "url": "https://www.cancer.org/cancer/types/pancreatic-cancer/after-treatment/follow-up.html",
+    "category": "follow_up",
+    "verified": true
+  }
+]

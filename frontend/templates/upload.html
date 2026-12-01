@@ -198,6 +198,7 @@
       <h3>Clinical Decision Support</h3>
       <p class="text-muted mt-1" id="riskLevelText"></p>
       <p class="mt-1" id="aiSummaryText"></p>
+      <div id="clinicalCitations" class="mt-1" style="font-size:.82rem;color:var(--muted);"></div>
       <div class="grid-2 mt-1"><div><strong>Precautions</strong><ul id="precautionsList"></ul></div><div><strong>Follow-up</strong><ul id="followupList"></ul></div></div>
       <div class="mt-1">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;">
@@ -321,6 +322,9 @@ function hideUploadError() {
 }
 
 function fmt(b){ return b>1048576?(b/1048576).toFixed(1)+' MB':(b/1024).toFixed(0)+' KB'; }
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
 
 function setLocationStatus(message, tone = 'muted') {
   locationStatus.textContent = message;
@@ -718,15 +722,43 @@ analyseBtn.addEventListener('click', async () => {
     document.getElementById('riskAssessmentSummary').textContent = riskAssessment.explanation || 'No structured risk assessment available.';
     document.getElementById('riskDrivers').innerHTML = (riskAssessment.drivers || []).map(item => '<li>' + item + '</li>').join('');
 
+    const citations = (r.clinical_guidance && r.clinical_guidance.citations) || r.citations || [];
+    const citationsEl = document.getElementById('clinicalCitations');
+    if (citationsEl) {
+      citationsEl.innerHTML = citations.length
+        ? '<strong>Cited References:</strong> ' + citations.map(c => {
+            const label = `[${c.n}] ${escapeHtml(c.source_name || 'Source')}`;
+            return c.url && /^https?:\/\//i.test(c.url)
+              ? `<a href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--teal);text-decoration:none;">${label}</a>`
+              : escapeHtml(label);
+          }).join(' · ')
+        : '<span>Grounding: template text / no external citations recorded.</span>';
+    }
+
     document.getElementById('ragSourcesList').innerHTML = ragSources.length
-      ? ragSources.map(source => `
-        <div style="padding:.75rem 0;border-bottom:1px solid var(--border);">
-          <div style="font-weight:600;">${source.source || 'Medical evidence'}</div>
-          <div style="font-size:.8rem;color:var(--muted);margin-top:.2rem;">${source.path || ''}</div>
-          <div style="font-size:.8rem;color:var(--muted);margin-top:.4rem;">${source.excerpt ? source.excerpt.slice(0, 220) + '…' : ''}</div>
-        </div>
-      `).join('')
-      : '<p class="text-muted">No retrieved evidence sources were available for this scan.</p>';
+      ? ragSources.map((source, idx) => {
+          const title = escapeHtml(source.source_name || source.source || 'Medical evidence');
+          const url = String(source.url || source.path || '');
+          const safeUrl = /^https?:\/\//i.test(url)
+            ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="color:var(--teal);word-break:break-all;">${escapeHtml(url)}</a>`
+            : `<span>${escapeHtml(url)}</span>`;
+          const section = source.section ? `<span>Section: ${escapeHtml(source.section)}</span>` : '';
+          const category = source.category ? `<span class="badge badge-muted" style="margin-left:.4rem;">${escapeHtml(source.category)}</span>` : '';
+          const score = source.score != null && Number.isFinite(Number(source.score))
+            ? `<span style="margin-left:.5rem;">Score: <strong>${Number(source.score).toFixed(3)}</strong></span>`
+            : '';
+          const method = source.retrieval_method ? `<span style="margin-left:.5rem;">(${escapeHtml(source.retrieval_method)})</span>` : '';
+          const excerpt = source.excerpt || source.text || '';
+          return `
+            <div style="padding:.75rem 0;border-bottom:1px solid var(--border);">
+              <div style="font-weight:600;">[${idx + 1}] ${title}${category}</div>
+              <div style="font-size:.8rem;color:var(--muted);margin-top:.2rem;">${section}${score}${method}</div>
+              <div style="font-size:.78rem;color:var(--muted);margin-top:.2rem;">${safeUrl}</div>
+              <div style="font-size:.8rem;color:var(--muted);margin-top:.4rem;">${excerpt ? escapeHtml(excerpt.slice(0, 240)) + '…' : ''}</div>
+            </div>
+          `;
+        }).join('')
+      : '<p class="text-muted">No retrieved evidence sources exceeded the similarity threshold for this scan.</p>';
 
     document.getElementById('explainSummary').textContent = explainability.summary || 'No explainability summary available.';
     document.getElementById('explainNotes').innerHTML = (explainability.notes || []).map(item => '<li>' + item + '</li>').join('');

@@ -32,9 +32,22 @@ logger = logging.getLogger(__name__)
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "5001"))
 FLASK_DEBUG = os.getenv("FLASK_DEBUG", "0").lower() in ("1", "true", "yes")
-API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:5000").strip()
+API_BASE_URL = (
+    os.getenv("API_BASE_URL")
+    or os.getenv("BACKEND_URL")
+    or "http://127.0.0.1:5000"
+).strip()
 MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "50"))
 MAX_UPLOAD_BYTES = int(MAX_UPLOAD_MB * 1024 * 1024)
+_PLACEHOLDER_SECRETS = {
+    "",
+    "change-this-to-a-random-secret",
+    "change-me",
+    "replace-me",
+    "your-secret-key",
+    "secret",
+    "dev",
+}
 
 
 def _load_secret_key() -> str:
@@ -44,11 +57,13 @@ def _load_secret_key() -> str:
         or "unittest" in sys.modules
         or "pytest" in sys.modules
     )
-    if secret and secret != "change-this-to-a-random-secret":
+    if secret and secret.lower() not in _PLACEHOLDER_SECRETS:
         return secret
     if FLASK_DEBUG or is_test:
         return secret or os.urandom(32).hex()
-    raise RuntimeError("SECRET_KEY environment variable must be set to a strong value in production.")
+    raise RuntimeError(
+        "SECRET_KEY environment variable must be set to a strong non-placeholder value in production (FLASK_DEBUG=0)."
+    )
 
 
 app = Flask(__name__, template_folder="templates", static_folder="static")

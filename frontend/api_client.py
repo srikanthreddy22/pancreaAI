@@ -39,7 +39,12 @@ class BackendAPIClient:
         timeout_seconds: float | None = None,
         session: requests.Session | None = None,
     ):
-        raw_url = (base_url or os.getenv("API_BASE_URL", "http://127.0.0.1:5000")).strip()
+        raw_url = (
+            base_url
+            or os.getenv("API_BASE_URL")
+            or os.getenv("BACKEND_URL")
+            or "http://127.0.0.1:5000"
+        ).strip()
         if not raw_url:
             raise ValueError("API_BASE_URL must not be empty.")
         self.base_url = raw_url.rstrip("/")

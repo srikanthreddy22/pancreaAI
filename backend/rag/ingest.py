@@ -1,6 +1,7 @@
-"""CLI for building the optional medical vector index."""
+"""Deprecated legacy ingest entrypoint — forwards cleanly to web-source ingestion."""
 
-from .vector_store import build_index
+import json
+from .ingest_web import ingest
 
 if __name__ == "__main__":
-    print(build_index())
+    print(json.dumps(ingest(), indent=2))

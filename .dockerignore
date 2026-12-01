@@ -28,12 +28,17 @@ tests/
 .env.*
 !**/.env.example
 
-# Uploads, outputs, logs, temporary files & raw datasets
+# Model weights, built RAG index, uploads, outputs, logs & raw datasets
+*.pth
+**/*.pth
+backend/rag/index/
+**/rag/index/
 uploads/
 **/uploads/
 results/
 **/results/
 logs/
+**/logs/
 *.log
 **/*.log
 *.tmp

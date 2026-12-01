@@ -60,6 +60,8 @@ def enrich_result_core(result: dict, location: dict | None = None) -> dict:
         "lifestyle_precautions": guidance["lifestyle_precautions"],
         "dietary_suggestions": guidance["dietary_suggestions"],
         "follow_up_recommendations": guidance["follow_up_recommendations"],
+        "citations": guidance.get("citations", []),
+        "grounding_status": guidance.get("grounding_status", "template-text-no-sources"),
         "disclaimer": guidance["disclaimer"],
         "provider": "offline-safe-fallback",
     }
@@ -89,6 +91,7 @@ def enrich_result_core(result: dict, location: dict | None = None) -> dict:
         "location_metadata": location_metadata,
         "timings": timings,
         "rag_sources": [],
+        "citations": guidance.get("citations", []),
         "retrieved_context": [],
         "clinical_guidance": clinical_guidance,
         "risk_assessment": risk_assessment,
@@ -149,15 +152,15 @@ def enrich_result(result: dict, location: dict | None = None, progress_callback=
 
     report_progress("RAG Retrieval", "started")
     stage_started = time.perf_counter()
-    evidence = retrieve_with_sources(case, top_k=4)
+    evidence = retrieve_with_sources(case)
     timings["RAG Retrieval"] = round(time.perf_counter() - stage_started, 4)
     logger.info("PERF stage=RAG Retrieval duration_s=%.4f", timings["RAG Retrieval"])
     report_progress("RAG Retrieval", "completed", timings["RAG Retrieval"])
-    context = [item["excerpt"] for item in evidence]
+    context = [item.get("text") or item.get("excerpt", "") for item in evidence]
 
     report_progress("Gemini Response Generation", "started")
     stage_started = time.perf_counter()
-    guidance = generate_report_guidance(case, context)
+    guidance = generate_report_guidance(case, evidence)
     timings["Gemini Response Generation"] = round(time.perf_counter() - stage_started, 4)
     logger.info("PERF stage=Gemini Response Generation duration_s=%.4f provider=%s",
                 timings["Gemini Response Generation"], guidance.get("provider", "unknown"))
@@ -225,6 +228,7 @@ def enrich_result(result: dict, location: dict | None = None, progress_callback=
         "timings": timings,
         "retrieved_context": context,
         "rag_sources": evidence,
+        "citations": guidance.get("citations", []),
         "clinical_guidance": {
             "case_summary": guidance.get("case_summary", ""),
             "risk_interpretation": guidance.get("risk_interpretation", ""),
@@ -232,6 +236,8 @@ def enrich_result(result: dict, location: dict | None = None, progress_callback=
             "lifestyle_precautions": guidance.get("lifestyle_precautions", []),
             "dietary_suggestions": guidance.get("dietary_suggestions", []),
             "follow_up_recommendations": guidance.get("follow_up_recommendations", []),
+            "citations": guidance.get("citations", []),
+            "grounding_status": guidance.get("grounding_status", ""),
             "disclaimer": guidance.get("disclaimer", ""),
             "provider": guidance.get("provider", ""),
             "hospital_search_radius_km": hospital_search_radius_km,

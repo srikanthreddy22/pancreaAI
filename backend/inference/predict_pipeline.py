@@ -5,7 +5,7 @@ Uses calibrated thresholds from thresholds.json if available.
 Falls back to safe heuristics if not yet calibrated.
 """
 
-import os, io, sys, json, time, base64, logging, threading, tempfile
+import os, io, sys, json, time, base64, logging, shutil, threading, tempfile
 import numpy as np
 import cv2
 from pathlib import Path
@@ -14,8 +14,18 @@ from typing import Dict, Optional
 logger = logging.getLogger(__name__)
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
-MODELS_DIR = Path(os.getenv("TRAINED_MODELS_DIR", str(BACKEND_ROOT / "datasets" / "trained_models")))
-THRESHOLDS_FILE = Path(os.getenv("THRESHOLDS_FILE", str(BACKEND_ROOT / "datasets" / "thresholds.json")))
+
+
+def _resolve_backend_path(env_key: str, default_path: Path) -> Path:
+    raw = os.getenv(env_key, "").strip()
+    if not raw:
+        return default_path.resolve()
+    candidate = Path(raw)
+    return candidate.resolve() if candidate.is_absolute() else (BACKEND_ROOT / candidate).resolve()
+
+
+MODELS_DIR = _resolve_backend_path("TRAINED_MODELS_DIR", BACKEND_ROOT / "datasets" / "trained_models")
+THRESHOLDS_FILE = _resolve_backend_path("THRESHOLDS_FILE", BACKEND_ROOT / "datasets" / "thresholds.json")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -24,35 +34,25 @@ THRESHOLDS_FILE = Path(os.getenv("THRESHOLDS_FILE", str(BACKEND_ROOT / "datasets
 
 _cached_thresholds = None
 _cached_cnn_model  = None   # cached ResNet-18 model
+_cached_swin_model = None   # cached Swin-Tiny localizer
+_cached_nnunet_model = None # cached nnU-Net segmenter
 _MODEL_LOAD_LOCK = threading.RLock()
 _MODELS_INITIALIZED = False
 _MODEL_INIT_RESULT: dict | None = None
 
-CNN_MODEL_PATH = Path(os.getenv("CNN_MODEL_PATH", str(MODELS_DIR / "resnet18_classifier.pth")))
+CNN_MODEL_PATH = _resolve_backend_path("CNN_MODEL_PATH", MODELS_DIR / "resnet18_classifier.pth")
+SWIN_MODEL_PATH = _resolve_backend_path("SWIN_MODEL_PATH", MODELS_DIR / "swin_localizer.pth")
+NNUNET_MODEL_PATH = _resolve_backend_path("NNUNET_MODEL_PATH", MODELS_DIR / "nnunet_segmenter.pth")
 
 
 def _resolve_model_url(url_env_key: str, filename: str) -> str | None:
-    """Resolve explicit model download URL or derive one from HF_MODEL_REPO_ID."""
+    """Resolve optional direct model download URL override."""
     explicit = os.getenv(url_env_key, "").strip()
-    if explicit:
-        return explicit
-    repo_id = os.getenv("HF_MODEL_REPO_ID", "").strip().strip("/")
-    if not repo_id:
-        return None
-    revision = os.getenv("HF_MODEL_REVISION", "main").strip() or "main"
-    return f"https://huggingface.co/{repo_id}/resolve/{revision}/{filename}"
+    return explicit or None
 
 
-def _ensure_model_file(local_path: Path, url_env_key: str, default_filename: str) -> bool:
-    """Download a missing model weight file from external hosting (e.g. Hugging Face Hub)."""
-    if local_path.exists() and local_path.stat().st_size > 0:
-        return True
-    if os.getenv("AUTO_DOWNLOAD_MODELS", "true").strip().lower() in ("0", "false", "no"):
-        return False
-    url = _resolve_model_url(url_env_key, default_filename)
-    if not url:
-        return False
-
+def _download_direct_url(url: str, local_path: Path) -> bool:
+    """Download a weight file from a direct HTTP(S) URL into local_path."""
     try:
         import requests
     except ImportError:
@@ -81,12 +81,57 @@ def _ensure_model_file(local_path: Path, url_env_key: str, default_filename: str
         logger.info("Downloaded %s (%d bytes)", local_path.name, local_path.stat().st_size)
         return True
     except Exception as exc:
-        logger.warning("Failed to download model weight %s: %s", local_path.name, exc)
+        logger.error("Failed to download model weight %s from %s: %s", local_path.name, url, exc)
         if tmp_path.exists():
             try:
                 tmp_path.unlink()
             except OSError:
                 pass
+        return False
+
+
+def _ensure_model_file(local_path: Path, url_env_key: str, default_filename: str) -> bool:
+    """Ensure a model weight file exists locally, downloading from HF Hub or direct URL if needed."""
+    if local_path.exists() and local_path.stat().st_size > 0:
+        return True
+    if os.getenv("AUTO_DOWNLOAD_MODELS", "true").strip().lower() in ("0", "false", "no"):
+        return False
+
+    direct_url = _resolve_model_url(url_env_key, default_filename)
+    if direct_url:
+        return _download_direct_url(direct_url, local_path)
+
+    repo_id = os.getenv("HF_MODEL_REPO_ID", "").strip().strip("/")
+    if not repo_id or repo_id.startswith("your-username/"):
+        logger.warning("HF_MODEL_REPO_ID is not configured; cannot auto-download %s", default_filename)
+        return False
+
+    revision = os.getenv("HF_MODEL_REVISION", "main").strip() or "main"
+    hf_token = os.getenv("HF_TOKEN", "").strip()
+    target_dir = local_path.parent
+    target_dir.mkdir(parents=True, exist_ok=True)
+    logger.info("Downloading %s from Hugging Face repo %s (dir=%s)", default_filename, repo_id, target_dir)
+    try:
+        from huggingface_hub import hf_hub_download
+
+        download_kwargs = {
+            "repo_id": repo_id,
+            "filename": default_filename,
+            "revision": revision,
+            "local_dir": str(target_dir),
+        }
+        if hf_token:
+            download_kwargs["token"] = hf_token
+
+        downloaded = Path(hf_hub_download(**download_kwargs))
+        if downloaded.exists() and downloaded.resolve() != local_path.resolve():
+            shutil.copy2(downloaded, local_path)
+        if not local_path.exists() or local_path.stat().st_size == 0:
+            raise FileNotFoundError(f"Downloaded weight file missing or empty at {local_path}")
+        logger.info("Downloaded %s (%d bytes)", local_path.name, local_path.stat().st_size)
+        return True
+    except Exception as exc:
+        logger.error("Failed to download %s from Hugging Face (%s): %s", default_filename, repo_id, exc)
         return False
 
 
@@ -137,18 +182,39 @@ def _load_cnn_model():
 
 
 def initialize_models() -> dict:
-    """Ensure external weights are present and load available models once during startup."""
+    """Ensure external weights are present and load available models once during startup.
+
+    Startup never crashes if model weights are missing or remote download fails;
+    missing models are logged explicitly and reflected in /health status.
+    """
     global _MODELS_INITIALIZED, _MODEL_INIT_RESULT
     with _MODEL_LOAD_LOCK:
         if _MODELS_INITIALIZED:
             return dict(_MODEL_INIT_RESULT or {})
         started = time.perf_counter()
-        _ensure_model_weights()
-        loaded = {
-            "cnn": _load_cnn_model() is not None,
-            "swin": _load_swin_model() is not None,
-            "nnunet": _load_nnunet_model() is not None,
-        }
+        try:
+            _ensure_model_weights()
+        except Exception as exc:
+            logger.error("Unexpected error while checking/downloading model weights: %s", exc)
+
+        loaded = {}
+        for key, loader in (
+            ("cnn", _load_cnn_model),
+            ("swin", _load_swin_model),
+            ("nnunet", _load_nnunet_model),
+        ):
+            try:
+                loaded[key] = loader() is not None
+            except Exception as exc:
+                logger.error("Failed to initialize %s model cleanly: %s", key, exc)
+                loaded[key] = False
+
+        missing = [k for k, ok in loaded.items() if not ok]
+        if missing:
+            logger.error(
+                "One or more model weights failed to load (%s); backend will run in degraded heuristic mode until available.",
+                ", ".join(missing),
+            )
         _MODEL_INIT_RESULT = dict(loaded)
         _MODELS_INITIALIZED = True
     logger.info("PERF stage=Model Initialization duration_s=%.3f loaded=%s", time.perf_counter() - started, loaded)
@@ -186,11 +252,7 @@ def _cnn_predict(img_n: np.ndarray, model_input=None) -> Optional[float]:
 
 
 
-_cached_swin_model   = None
-_cached_nnunet_model = None
-
-SWIN_MODEL_PATH   = Path(os.getenv("SWIN_MODEL_PATH", str(MODELS_DIR / "swin_localizer.pth")))
-NNUNET_MODEL_PATH = Path(os.getenv("NNUNET_MODEL_PATH", str(MODELS_DIR / "nnunet_segmenter.pth")))
+# SWIN_MODEL_PATH & NNUNET_MODEL_PATH are defined alongside CNN_MODEL_PATH above.
 
 
 def _load_swin_model():

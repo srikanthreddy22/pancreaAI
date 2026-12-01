@@ -591,26 +591,52 @@ class ClinicalSupportTests(unittest.TestCase):
     def test_ensure_model_file_downloads_from_hf_hub(self):
         from inference import predict_pipeline
 
-        fake_resp = Mock()
-        fake_resp.status_code = 200
-        fake_resp.raise_for_status = Mock()
-        fake_resp.iter_content.return_value = [b"weights-", b"payload"]
-        fake_resp.__enter__ = Mock(return_value=fake_resp)
-        fake_resp.__exit__ = Mock(return_value=False)
+        def fake_hf_download(*, repo_id, filename, revision, local_dir, token=None):
+            out = Path(local_dir) / filename
+            out.write_bytes(b"weights-payload")
+            return str(out)
 
-        with tempfile.TemporaryDirectory() as tmp_dir, patch.dict(
-            os.environ,
-            {"HF_MODEL_REPO_ID": "org/pancreaai-weights", "HF_MODEL_REVISION": "main", "AUTO_DOWNLOAD_MODELS": "true"},
-        ), patch("requests.get", return_value=fake_resp) as get_mock:
+        with tempfile.TemporaryDirectory() as tmp_dir:
             target = Path(tmp_dir) / "resnet18_classifier.pth"
-            ok = predict_pipeline._ensure_model_file(target, "CNN_MODEL_URL", "resnet18_classifier.pth")
-            self.assertTrue(ok)
-            self.assertEqual(target.read_bytes(), b"weights-payload")
-            get_mock.assert_called_once()
-            self.assertEqual(
-                get_mock.call_args.args[0],
-                "https://huggingface.co/org/pancreaai-weights/resolve/main/resnet18_classifier.pth",
-            )
+            with patch.dict(
+                os.environ,
+                {
+                    "HF_MODEL_REPO_ID": "srikanth2210/pancreaai-models",
+                    "HF_MODEL_REVISION": "main",
+                    "HF_TOKEN": "hf_dummy_token",
+                    "AUTO_DOWNLOAD_MODELS": "true",
+                },
+            ), patch("huggingface_hub.hf_hub_download", side_effect=fake_hf_download) as dl_mock:
+                ok = predict_pipeline._ensure_model_file(target, "CNN_MODEL_URL", "resnet18_classifier.pth")
+                self.assertTrue(ok)
+                self.assertEqual(target.read_bytes(), b"weights-payload")
+                dl_mock.assert_called_once()
+                self.assertEqual(dl_mock.call_args.kwargs["repo_id"], "srikanth2210/pancreaai-models")
+                self.assertEqual(dl_mock.call_args.kwargs["filename"], "resnet18_classifier.pth")
+                self.assertEqual(dl_mock.call_args.kwargs["token"], "hf_dummy_token")
+
+                # Existing file is skipped without re-downloading
+                dl_mock.reset_mock()
+                ok_cached = predict_pipeline._ensure_model_file(target, "CNN_MODEL_URL", "resnet18_classifier.pth")
+                self.assertTrue(ok_cached)
+                dl_mock.assert_not_called()
+
+            # Public repo with HF_TOKEN unset and *_URL unset omits token argument
+            target_public = Path(tmp_dir) / "swin_localizer.pth"
+            with patch.dict(
+                os.environ,
+                {
+                    "HF_MODEL_REPO_ID": "srikanth2210/pancreaai-models",
+                    "HF_MODEL_REVISION": "main",
+                    "AUTO_DOWNLOAD_MODELS": "true",
+                    "HF_TOKEN": "",
+                    "SWIN_MODEL_URL": "",
+                },
+            ), patch("huggingface_hub.hf_hub_download", side_effect=fake_hf_download) as dl_pub:
+                ok_pub = predict_pipeline._ensure_model_file(target_public, "SWIN_MODEL_URL", "swin_localizer.pth")
+                self.assertTrue(ok_pub)
+                self.assertEqual(target_public.read_bytes(), b"weights-payload")
+                self.assertNotIn("token", dl_pub.call_args.kwargs)
 
 
 if __name__ == "__main__":
